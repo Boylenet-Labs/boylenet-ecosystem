@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://boylenet-labs.github.io/schemas/boylenet.ecosystem.capability.v1.schema.json",
+  "title": "Boylenet Ecosystem Capability Manifest v1",
+  "description": "Strict standalone capability declaration for independent Boylenet Labs projects. Enforces simulation_only safety flags at contract validation time.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "project_id",
+    "version",
+    "role",
+    "execution_mode",
+    "side_effects",
+    "consumes_schemas",
+    "produces_schemas",
+    "power_meter_sources",
+    "legacy_adapted",
+    "source_schema",
+    "notes"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "boylenet.ecosystem.capability.v1"
+    },
+    "project_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$"
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "topology",
+        "power_admission",
+        "workload_runtime",
+        "benchmark_verifier",
+        "public_observatory",
+        "adapter"
+      ]
+    },
+    "execution_mode": {
+      "type": "string",
+      "enum": [
+        "simulation_only",
+        "offline_analysis",
+        "live_optional"
+      ]
+    },
+    "side_effects": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "network_egress",
+        "live_hardware_mutation",
+        "subprocess_execution"
+      ],
+      "properties": {
+        "network_egress": { "type": "boolean" },
+        "live_hardware_mutation": { "type": "boolean" },
+        "subprocess_execution": { "type": "boolean" }
+      }
+    },
+    "consumes_schemas": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 128 },
+      "uniqueItems": true
+    },
+    "produces_schemas": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 128 },
+      "uniqueItems": true
+    },
+    "power_meter_sources": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "rapl_pkg",
+          "rapl_psys",
+          "nvml_board",
+          "wall_ups",
+          "pdu_outlet",
+          "redfish_psu",
+          "external_wall_meter"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "legacy_adapted": {
+      "type": "boolean"
+    },
+    "source_schema": {
+      "type": ["string", "null"],
+      "maxLength": 128
+    },
+    "notes": {
+      "type": "string",
+      "maxLength": 512
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "execution_mode": { "const": "simulation_only" }
+        }
+      },
+      "then": {
+        "properties": {
+          "side_effects": {
+            "properties": {
+              "network_egress": { "const": false },
+              "live_hardware_mutation": { "const": false },
+              "subprocess_execution": { "const": false }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "project_id": { "const": "boylenet-grid" }
+        }
+      },
+      "then": {
+        "properties": {
+          "execution_mode": { "const": "simulation_only" }
+        }
+      }
+    }
+  ]
+}

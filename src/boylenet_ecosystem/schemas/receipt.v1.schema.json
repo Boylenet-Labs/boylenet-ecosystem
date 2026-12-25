@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://boylenet-labs.github.io/schemas/boylenet.ecosystem.receipt.v1.schema.json",
+  "title": "Boylenet Ecosystem Normalized Receipt v1",
+  "description": "Canonical normalized receipt contract across Boylenet Labs projects with explicit power provenance and legacy adaptation markers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "receipt_id",
+    "producer",
+    "workload_id",
+    "source_schema",
+    "schema_generation",
+    "legacy_adapted",
+    "status",
+    "synthetic",
+    "execution_mode",
+    "timestamp_utc",
+    "metrics",
+    "power_provenance",
+    "payload_sha256",
+    "notes"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "boylenet.ecosystem.receipt.v1"
+    },
+    "receipt_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{1,127}$"
+    },
+    "producer": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$"
+    },
+    "workload_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+    },
+    "source_schema": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "schema_generation": {
+      "type": "string",
+      "enum": ["current_v1", "previous_v0_legacy"]
+    },
+    "legacy_adapted": {
+      "type": "boolean"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["ok", "degraded", "skipped", "simulated"]
+    },
+    "synthetic": {
+      "type": "boolean"
+    },
+    "execution_mode": {
+      "type": "string",
+      "enum": ["simulation_only", "offline_analysis", "live_optional"]
+    },
+    "timestamp_utc": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": {
+        "type": ["number", "integer", "string", "boolean"]
+      }
+    },
+    "power_provenance": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "meter_source",
+          "provenance_class",
+          "includes_wall_overhead",
+          "power_w",
+          "energy_j",
+          "duration_s"
+        ],
+        "properties": {
+          "meter_source": {
+            "type": "string",
+            "enum": [
+              "rapl_pkg",
+              "rapl_psys",
+              "nvml_board",
+              "wall_ups",
+              "pdu_outlet",
+              "redfish_psu",
+              "external_wall_meter"
+            ]
+          },
+          "provenance_class": {
+            "type": "string",
+            "enum": ["silicon", "wall"]
+          },
+          "includes_wall_overhead": {
+            "type": "boolean"
+          },
+          "power_w": { "type": ["number", "null"], "minimum": 0 },
+          "energy_j": { "type": ["number", "null"], "minimum": 0 },
+          "duration_s": { "type": ["number", "null"], "minimum": 0 }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "meter_source": { "enum": ["rapl_pkg", "rapl_psys", "nvml_board"] }
+              }
+            },
+            "then": {
+              "properties": {
+                "provenance_class": { "const": "silicon" },
+                "includes_wall_overhead": { "const": false }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "meter_source": { "enum": ["wall_ups", "pdu_outlet", "redfish_psu", "external_wall_meter"] }
+              }
+            },
+            "then": {
+              "properties": {
+                "provenance_class": { "const": "wall" },
+                "includes_wall_overhead": { "const": true }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "payload_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "notes": {
+      "type": "string",
+      "maxLength": 512
+    }
+  }
+}
