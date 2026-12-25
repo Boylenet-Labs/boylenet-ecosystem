@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import os
-import sys
+import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -121,8 +121,8 @@ def test_client_verifier_fail_closed_matrix() -> None:
     assert opsec_bad.reason == "opsec_gate_rejected"
 
 
-def test_r3_verify_public_snapshot_fail_closed_untrusted_edge_payloads() -> None:
-    """Opus B2 + Neon B1/B2: huge ints, lone surrogates, and unexpected errors -> OFFLINE."""
+def test_verify_public_snapshot_fail_closed_untrusted_edge_payloads() -> None:
+    """Untrusted payloads (huge ints, lone surrogates, unexpected types) -> OFFLINE."""
     pub_epoch = 1_798_174_800
     snap = build_public_snapshot_v1(published_epoch=pub_epoch, data_mode="SIMULATED")
 
@@ -156,8 +156,8 @@ def test_r3_verify_public_snapshot_fail_closed_untrusted_edge_payloads() -> None
     assert bad_last.state == ClientState.OFFLINE
 
 
-def test_r3_build_public_snapshot_rejects_bool_overflow_and_empty_layers() -> None:
-    """Helium B3 + Opus A6: strict numeric checks and no silent empty layer_activity default."""
+def test_build_public_snapshot_rejects_bool_overflow_and_empty_layers() -> None:
+    """Strict numeric checks and no silent default for an empty layer_activity."""
     from boylenet_ecosystem.contracts import ContractValidationError
 
     pub_epoch = 1_798_174_800
@@ -179,31 +179,63 @@ def test_r3_build_public_snapshot_rejects_bool_overflow_and_empty_layers() -> No
             build_public_snapshot_v1(**kw)
 
 
-def test_public_snapshot_cross_verifies_with_real_observatory_verifier() -> None:
-    """Confirm bit-for-bit JCS ID/SHA-256 interop with staging boylenet-observatory-pub."""
-    staging_env = os.environ.get("BOYLENET_STAGING_DIR")
-    obs_src = (
-        Path(staging_env) / "boylenet-observatory-pub" / "src" if staging_env else None
-    )
-    if obs_src is None or not obs_src.is_dir():
-        pytest.skip("staging boylenet-observatory-pub absent (set BOYLENET_STAGING_DIR)")
+def _reference_verify_snapshot(raw: str) -> bool:
+    """Recompute both digests from the wire text using only stdlib ``json`` and ``hashlib``.
 
-    sys.path.insert(0, str(obs_src))
-    try:
-        from boylenet_observatory_pub.client_verifier import (  # type: ignore[import-not-found]
-            verify_snapshot as real_verify_snapshot,
-        )
-    finally:
-        sys.path.remove(str(obs_src))
+    Deliberately shares no code with ``boylenet_ecosystem`` so the two can disagree.
+    """
 
+    def _digest(body: dict[str, object]) -> str:
+        wire = json.dumps(body, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(wire.encode("ascii")).hexdigest()
+
+    body = json.loads(raw)
+    claimed_sha = body.pop("snapshot_sha256")
+    if _digest(body) != claimed_sha:
+        return False
+    claimed_id = body.pop("snapshot_id")
+    compact = body["published_utc"].replace("-", "").replace(":", "")[:13] + "Z"
+    return claimed_id == f"pub-{compact}-{_digest(body)[:12]}"
+
+
+@pytest.mark.parametrize("gbps", [0.3, 1.4, 4.3, 14.0])
+def test_public_snapshot_cross_verifies_with_independent_reference_verifier(gbps: float) -> None:
+    """Built snapshots satisfy an independent ID/SHA-256 verifier as well as the package one.
+
+    This checks the in-repo wire construction; it does not test interop with another repository.
+    """
     pub_epoch = 1_798_174_800
-    for gbps in (0.3, 1.4, 4.3, 14.0):
-        snap = build_public_snapshot_v1(
-            published_epoch=pub_epoch,
-            data_mode="SIMULATED",
-            aggregate_fabric_gbps=gbps,
-        )
-        res = real_verify_snapshot(canonical_dumps(snap), now_epoch=pub_epoch + 60)
-        assert res.state == "ACTIVE", f"real verifier rejected gbps={gbps}: {res.reason}"
-        assert res.is_fresh is True
-        assert res.reason == "verified"
+    snap = build_public_snapshot_v1(
+        published_epoch=pub_epoch,
+        data_mode="SIMULATED",
+        aggregate_fabric_gbps=gbps,
+    )
+    raw = canonical_dumps(snap)
+    assert _reference_verify_snapshot(raw) is True
+
+    res = verify_public_snapshot(raw, now_epoch=pub_epoch + 60)
+    assert res.state == ClientState.ACTIVE, f"verifier rejected gbps={gbps}: {res.reason}"
+    assert res.is_fresh is True
+    assert res.reason == "verified"
+
+    # Negative control: both verifiers reject the same altered body
+    altered = canonical_dumps(dict(snap, active_workloads_count=999))
+    assert _reference_verify_snapshot(altered) is False
+    assert verify_public_snapshot(altered, now_epoch=pub_epoch + 60).state == ClientState.OFFLINE
+
+
+def test_public_snapshot_matches_golden_wire_vector() -> None:
+    """Pin the exact wire bytes; both digests below were derived with coreutils ``sha256sum``."""
+    golden = (
+        '{"active_workloads_count":4,"aggregate_envelope_w":1000,"aggregate_fabric_gbps":1.4,'
+        '"cluster_utilization_pct":42,"data_mode":"SIMULATED","freshness_ttl_seconds":180,'
+        '"layer_activity":{"l1":"ACTIVE","l2":"ACTIVE","l3":"ACTIVE","l4":"ACTIVE"},'
+        '"min_delay_seconds":300,"power_envelope_pct":35,'
+        '"published_utc":"2026-12-25T05:00:00Z",'
+        '"schema_version":"boylenet.observatory.public_snapshot.v1",'
+        '"snapshot_id":"pub-20261225T0500Z-2b376826d57d",'
+        '"snapshot_sha256":"1eb8accf31ca4d9c37e8d9b522b17ca50a9cd6f6f5266305d3f8d61264add7d4",'
+        '"status":"ACTIVE"}'
+    )
+    snap = build_public_snapshot_v1(published_epoch=1_798_174_800, aggregate_fabric_gbps=1.4)
+    assert canonical_dumps(snap) == golden

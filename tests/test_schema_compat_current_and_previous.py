@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
-import os
-from pathlib import Path
+import copy
 from typing import Any
 
 import pytest
@@ -24,6 +22,7 @@ from boylenet_ecosystem.adapters import (
     bench_synthetic_fixture,
     grid_synthetic_fixtures,
     observatory_synthetic_snapshot,
+    simulate_dry_run_admission,
 )
 from boylenet_ecosystem.contracts import (
     SILICON_METER_SOURCES,
@@ -35,9 +34,6 @@ from boylenet_ecosystem.contracts import (
 )
 from boylenet_ecosystem.opsec import OpsecViolationError, assert_opsec_clean, scan_text_for_opsec
 from boylenet_ecosystem.strict_json import canonical_sha256
-
-_STAGING_ENV = os.environ.get("BOYLENET_STAGING_DIR")
-STAGING_ROOT = Path(_STAGING_ENV) if _STAGING_ENV else None
 
 
 def test_atlas_current_v1_and_previous_legacy() -> None:
@@ -299,7 +295,7 @@ def test_malformed_contradictory_tampered_and_opsec_leaking_payloads_rejected() 
         adapt_bench_receipt(leaked_bench)
 
 
-def test_p0_opsec_extended_ipv6_pat_google_and_pgp_markers() -> None:
+def test_opsec_extended_ipv6_pat_google_and_pgp_markers() -> None:
     """OPSEC scanner flags IPv6 ULA/link-local, github_pat_, AIza, and PGP private keys."""
     expected_hits: list[tuple[str, str]] = [
         ("peer fd00::1 reachable", "ipv6_ula"),
@@ -335,7 +331,7 @@ def test_p0_opsec_extended_ipv6_pat_google_and_pgp_markers() -> None:
 
 
 @pytest.mark.parametrize("bad_status", ["failed", "error", "unknown", "", None, 123, True])
-def test_p1_bd_unknown_status_rejected_fail_closed(bad_status: Any) -> None:
+def test_bd_unknown_status_rejected_fail_closed(bad_status: Any) -> None:
     """adapt_bd_workload_receipt rejects unknown/non-str status instead of defaulting degraded."""
     payload = bd_synthetic_fixture()
     payload["status"] = bad_status
@@ -344,7 +340,7 @@ def test_p1_bd_unknown_status_rejected_fail_closed(bad_status: Any) -> None:
 
 
 @pytest.mark.parametrize("bad_bool", ["false", "true", 0, 1, None, []])
-def test_p1_non_bool_flags_rejected_across_all_adapters(bad_bool: Any) -> None:
+def test_non_bool_flags_rejected_across_all_adapters(bad_bool: Any) -> None:
     """Non-bool synthetic/is_hybrid/measured/gpu_touched raise ContractValidationError."""
     # Atlas v1 cpu.is_hybrid & top-level synthetic
     atlas_v1_hybrid = atlas_synthetic_fixture()
@@ -444,7 +440,7 @@ def test_p1_non_bool_flags_rejected_across_all_adapters(bad_bool: Any) -> None:
         "0000-01-01T00:00:00Z",  # year 0
     ],
 )
-def test_p1_validate_receipt_rejects_invalid_calendar_timestamps(bad_ts: str) -> None:
+def test_validate_receipt_rejects_invalid_calendar_timestamps(bad_ts: str) -> None:
     """validate_receipt rejects regex-matching but impossible calendar timestamps."""
     rec = adapt_bd_workload_receipt(bd_synthetic_fixture()).to_dict()
     rec["timestamp_utc"] = bad_ts
@@ -463,14 +459,14 @@ def test_p1_validate_receipt_rejects_invalid_calendar_timestamps(bad_ts: str) ->
         adapt_bd_workload_receipt(bd_bad)
 
 
-def test_p1_validate_receipt_accepts_valid_leap_day_timestamp() -> None:
+def test_validate_receipt_accepts_valid_leap_day_timestamp() -> None:
     bd_leap = bd_synthetic_fixture()
     bd_leap["timestamp_utc"] = "2024-02-29T23:59:59Z"
     rec = adapt_bd_workload_receipt(bd_leap)
     assert rec.timestamp_utc == "2024-02-29T23:59:59Z"
 
 
-def test_b5_cross_family_schema_tags_rejected_by_every_adapter() -> None:
+def test_cross_family_schema_tags_rejected_by_every_adapter() -> None:
     """Every adapter enforces strict project-scoped allowlists for both v1 and legacy v0 tags."""
     grid_pol, _, _ = grid_synthetic_fixtures()
     cases: list[tuple[str, Any, dict[str, Any], tuple[Any, ...]]] = [
@@ -597,8 +593,8 @@ def test_b5_cross_family_schema_tags_rejected_by_every_adapter() -> None:
         adapt_multipath_receipt({"results": [{"scheduler": "blest", "mbps": 900.0}]})
 
 
-def test_r3_null_includes_wall_overhead_rejected_everywhere() -> None:
-    """Helium B2: explicit null includes_wall_overhead fails closed in receipt and adapters."""
+def test_null_includes_wall_overhead_rejected_everywhere() -> None:
+    """Explicit null includes_wall_overhead fails closed in receipt and adapters."""
     rec = adapt_bd_workload_receipt(bd_synthetic_fixture()).to_dict()
     rec["power_provenance"][0]["includes_wall_overhead"] = None
     body = {k: v for k, v in rec.items() if k != "payload_sha256"}
@@ -637,8 +633,8 @@ def test_r3_null_includes_wall_overhead_rejected_everywhere() -> None:
         )
 
 
-def test_r3_opsec_dns_suffix_linear_and_advisory_hardening() -> None:
-    """Opus A4/A5 & Helium notes: linear-time DNS regex, strict bench ts/NaN, triad, obs."""
+def test_opsec_dns_suffix_linear_and_adapter_hardening() -> None:
+    """Linear-time DNS regex, strict bench timestamp/NaN, triad and observatory checks."""
     import time
 
     t0 = time.monotonic()
@@ -686,79 +682,133 @@ def test_r3_opsec_dns_suffix_linear_and_advisory_hardening() -> None:
             )
 
 
-@pytest.mark.skipif(
-    STAGING_ROOT is None or not STAGING_ROOT.is_dir(),
-    reason="staging repos absent (set BOYLENET_STAGING_DIR)",
-)
-def test_real_staging_receipts_adapt_read_only() -> None:
-    """Smoke-check real read-only staging fixtures through standalone adapters."""
-    assert STAGING_ROOT is not None
+# Hand-written synthetic receipts in shapes the adapters accept; no value is a measurement.
+_SYNTHETIC_RECEIPTS: dict[str, dict[str, Any]] = {
+    "atlas_cluster": {
+        "schema_version": "atlas.v1",
+        "manifest_type": "cluster",
+        "provenance": "SYNTHETIC_ILLUSTRATIVE_EXAMPLE",
+        "cluster_id": "example-cluster",
+        "captured_at_utc": "2026-12-25T05:00:00Z",
+        "nodes": [
+            {"node_id": "node-a", "cpu": {"is_hybrid": True, "total_logical_processors": 14}},
+            {"node_id": "node-b", "cpu": {"is_hybrid": False, "total_logical_processors": 32}},
+        ],
+        "inter_node_links": [{"from_node": "node-a", "to_node": "node-b", "nominal_gbps": 25.0}],
+    },
+    "grid_policy": {
+        "schema_version": "1.0.0",
+        "policy_id": "example-dual-circuit",
+        "defaults": {"shadow_mode": True},
+        "circuits": [
+            {"id": "circuit_a_15a", "rated_amps": 15.0, "unmeasured_allowance_w": 50.0},
+            {"id": "circuit_b_20a", "rated_amps": 20.0, "unmeasured_allowance_w": 50.0},
+        ],
+        "nodes": [
+            {
+                "id": "node_build_1",
+                "circuit_id": "circuit_b_20a",
+                "ups_id": "ups_secondary_1500va",
+            },
+            {"id": "node_edge_1", "circuit_id": "circuit_a_15a", "ups_id": "ups_primary_1500va"},
+        ],
+        "workload_classes": [{"id": "rust_compile_heavy", "base_delta_w": 260.0}],
+    },
+    "bench": {
+        "schema_version": "boylenet-bench/v1",
+        "run_id": "example-run-01",
+        "created_utc": "2026-12-25T05:00:00Z",
+        "metadata": {"synthetic": True},
+        "trials": [
+            {
+                "status": "ok",
+                "duration_s": 2.0,
+                "rapl_power": {
+                    "meter_source": "rapl_pkg",
+                    "includes_wall_overhead": False,
+                    "mean_power_w": 40.0,
+                },
+            }
+        ],
+    },
+    "fabric": {
+        "schema": "fabric.dual_t4_gpu_codec_ab.v1",
+        "mode": "synthetic",
+        "gpu_touched": False,
+        "model_profile": "example-codec-ab",
+        "codec_backend": "reference-cpu",
+        "results": [{"trial": 1, "ms": 2.0}],
+    },
+    "triad": {
+        "schema_version": 1,
+        "date": "2026-12-25",
+        "platform": "Synthetic Hybrid SoC",
+        "synthetic": True,
+        "meter_methodology": "RAPL counters. These are NOT external wall-meter measurements.",
+        "derived_comparisons": {
+            "npu_vs_cpu_minilm_fp32": {"npu_total_pkg_w": 15.0, "speedup_ratio": 1.0}
+        },
+    },
+    "multipath_asym": {
+        "schema": "netns-asym-bench-v1",
+        "synthetic": True,
+        "measured": False,
+        "results": [{"scheduler": "blest", "mbps": 900.0}],
+    },
+    "multipath_4modes": {
+        "schema": "boylenet.multipath.netns_inverted_and_4modes.v1",
+        "synthetic": True,
+        "measured": False,
+        "timestamp_utc": "2026-12-25T05:00:00Z",
+        "joined_mp_join_verified_runs": [{"id": 1}],
+        "extended_suite_runs": [{"id": 2}],
+    },
+    "turing": {
+        "device": "Synthetic Turing GPU",
+        "compute_capability": "7.5",
+        "synthetic": True,
+        "qwen3_1_7b_e2e": {"tok_s": 50.0},
+    },
+}
 
-    def _load(rel: str) -> Any:
-        return json.loads((STAGING_ROOT / rel).read_text(encoding="utf-8"))
 
-    assert (
-        adapt_atlas_manifest(
-            _load("boylenet-atlas/examples/sample_heterogeneous_cluster.json")
-        ).source_schema
-        == "atlas.v1"
-    )
-    real_grid_policy = _load("boylenet-grid/examples/policy_dual_circuit.json")
-    assert adapt_grid_policy(real_grid_policy).execution_mode == "simulation_only"
-    from boylenet_ecosystem.adapters import simulate_dry_run_admission
+def test_synthetic_receipt_fixtures_adapt_without_mutating_input() -> None:
+    """Every synthetic receipt fixture adapts through its adapter and is left unmodified."""
+    fixtures = copy.deepcopy(_SYNTHETIC_RECEIPTS)
 
-    real_job = {
-        "job_id": "staging-sim-01",
+    assert adapt_atlas_manifest(fixtures["atlas_cluster"]).source_schema == "atlas.v1"
+    grid_policy = fixtures["grid_policy"]
+    assert adapt_grid_policy(grid_policy).execution_mode == "simulation_only"
+
+    job = {
+        "job_id": "example-sim-01",
         "node_id": "node_build_1",
         "workload_class": "rust_compile_heavy",
         "count": 1,
     }
-    real_telem = {
+    telem = {
         "ups": {
             "ups_primary_1500va": {"realpower_w": 185.0},
             "ups_secondary_1500va": {"realpower_w": 230.0},
         }
     }
-    real_adm = simulate_dry_run_admission(real_grid_policy, real_job, real_telem)
-    assert real_adm.decision == "ADMIT_SIMULATED"
-    assert real_adm.projected_w == 540.0  # 50 unmeasured + 230 ups + 260 base_delta_w
-    assert real_adm.effective_cap_w == 1920.0
-    assert real_adm.receipt.timestamp_utc is None
+    job_before, telem_before = copy.deepcopy(job), copy.deepcopy(telem)
+    admission = simulate_dry_run_admission(grid_policy, job, telem)
+    assert admission.decision == "ADMIT_SIMULATED"
+    assert admission.projected_w == 540.0  # 50 unmeasured + 230 ups + 260 base_delta_w
+    assert admission.effective_cap_w == 1920.0  # 20 A * 120 V * 0.80
+    assert admission.receipt.timestamp_utc is None
+    assert (job, telem) == (job_before, telem_before)
+
+    assert adapt_bench_receipt(fixtures["bench"]).source_schema == "boylenet-bench/v1"
     assert (
-        adapt_bench_receipt(_load("boylenet-bench/examples/sample_receipt.json")).source_schema
-        == "boylenet-bench/v1"
+        adapt_fabric_receipt(fixtures["fabric"]).source_schema == "fabric.dual_t4_gpu_codec_ab.v1"
     )
+    assert adapt_triad_receipt(fixtures["triad"]).schema_generation == "current_v1"
+    assert adapt_multipath_receipt(fixtures["multipath_asym"]).legacy_adapted is True
     assert (
-        adapt_fabric_receipt(
-            _load("maturity-drafts/fabric/live_receipts/dual_t4_gpu_codec_ab.json")
-        ).source_schema
-        == "fabric.dual_t4_gpu_codec_ab.v1"
+        adapt_multipath_receipt(fixtures["multipath_4modes"]).schema_generation == "current_v1"
     )
-    assert (
-        adapt_triad_receipt(
-            _load("maturity-drafts/triad/benchmarks/receipts/arrow_lake_triad_benchmark.json")
-        ).schema_generation
-        == "current_v1"
-    )
-    assert (
-        adapt_multipath_receipt(
-            _load(
-                "maturity-drafts/boylenet-multipath/benchmarks/receipts/netns_asym_v2_receipt.json"
-            )
-        ).legacy_adapted
-        is True
-    )
-    assert (
-        adapt_multipath_receipt(
-            _load(
-                "maturity-drafts/boylenet-multipath/benchmarks/receipts/netns_inverted_and_4modes_receipt.json"
-            )
-        ).schema_generation
-        == "current_v1"
-    )
-    assert (
-        adapt_turing_receipt(
-            _load("maturity-drafts/boylenet-turing/benchmarks/receipts/e2e_turing_llm_t4.json")
-        ).legacy_adapted
-        is True
-    )
+    assert adapt_turing_receipt(fixtures["turing"]).legacy_adapted is True
+
+    assert fixtures == _SYNTHETIC_RECEIPTS

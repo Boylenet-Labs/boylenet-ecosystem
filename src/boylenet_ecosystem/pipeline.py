@@ -69,7 +69,7 @@ def run_demo_pipeline(
     published_epoch: int = 1_798_174_800,
     now_epoch: int = 1_798_174_860,
 ) -> dict[str, Any]:
-    """Execute the full standalone ecosystem pipeline with zero sibling or Hub access.
+    """Execute the full standalone ecosystem pipeline with no sibling-project access.
 
     Stages:
       1. Atlas topology fixture -> NormalizedReceipt

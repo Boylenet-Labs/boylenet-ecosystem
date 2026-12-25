@@ -31,7 +31,7 @@ BD_CAPABILITY: Final[CapabilityManifest] = CapabilityManifest(
     power_meter_sources=("rapl_pkg", "external_wall_meter"),
     legacy_adapted=False,
     source_schema="boylenet.bd.workload.v1",
-    notes="Sanitized bulk-downloader batch receipt adapter; zero Hub/BD_PERSIST coupling.",
+    notes="Sanitized bulk-downloader batch receipt adapter; no live service coupling.",
 )
 
 
@@ -128,7 +128,7 @@ def adapt_bd_workload_receipt(raw: Mapping[str, Any] | str | bytes) -> Normalize
             "duration_s": round(float(duration_s), 3),
         },
         power_provenance=tuple(power_entries),
-        notes="Normalized BD workload receipt (zero live Hub or BD_PERSIST access).",
+        notes="Normalized BD workload receipt (no live service access).",
     )
 
 
