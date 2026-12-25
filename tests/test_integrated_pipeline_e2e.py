@@ -195,7 +195,7 @@ def _reference_verify_snapshot(raw: str) -> bool:
         return False
     claimed_id = body.pop("snapshot_id")
     compact = body["published_utc"].replace("-", "").replace(":", "")[:13] + "Z"
-    return claimed_id == f"pub-{compact}-{_digest(body)[:12]}"
+    return bool(claimed_id == f"pub-{compact}-{_digest(body)[:12]}")
 
 
 @pytest.mark.parametrize("gbps", [0.3, 1.4, 4.3, 14.0])

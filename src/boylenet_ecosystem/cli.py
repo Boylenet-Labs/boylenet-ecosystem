@@ -13,12 +13,15 @@ from boylenet_ecosystem.adapters import (
     adapt_atlas_manifest,
     adapt_bd_workload_receipt,
     adapt_bench_receipt,
+    adapt_fabric_magkv02_frame,
     adapt_fabric_receipt,
     adapt_grid_policy,
     adapt_multipath_receipt,
     adapt_observatory_snapshot,
     adapt_triad_receipt,
+    adapt_turing_kv_summary,
     adapt_turing_receipt,
+    adapt_ups_thermal_safety_bundle,
 )
 from boylenet_ecosystem.contracts import (
     ContractValidationError,
@@ -39,10 +42,21 @@ from boylenet_ecosystem.integration_pipeline import (
 )
 from boylenet_ecosystem.opsec import OpsecViolationError
 from boylenet_ecosystem.pipeline import run_demo_pipeline
-from boylenet_ecosystem.strict_json import StrictJSONError, strict_dumps
+from boylenet_ecosystem.strict_json import MAX_JSON_BYTES, StrictJSONError, strict_dumps
+from boylenet_ecosystem.v26_pipeline import (
+    V26_MODES,
+    adapt_bench_byte_iso_gate,
+    run_v26_composition_pipeline,
+)
 
 
-def _validate_file(path: Path, kind: str) -> dict[str, Any]:
+def _validate_file(
+    path: Path, kind: str, *, now_epoch_s: float | None = None
+) -> dict[str, Any]:
+    if now_epoch_s is not None and kind != "ups-thermal-safety":
+        raise ContractValidationError(
+            "--now-epoch-s is only supported with --kind ups-thermal-safety"
+        )
     raw = path.read_bytes()
     if kind == "capability":
         return validate_capability(raw).to_dict()
@@ -62,11 +76,69 @@ def _validate_file(path: Path, kind: str) -> dict[str, Any]:
         return adapt_multipath_receipt(raw).to_dict()
     if kind == "turing":
         return adapt_turing_receipt(raw).to_dict()
+    if kind == "turing-kv":
+        return adapt_turing_kv_summary(raw).to_dict()
+    if kind == "fabric-magkv02":
+        return adapt_fabric_magkv02_frame(raw).to_dict()
+    if kind == "ups-thermal-safety":
+        return adapt_ups_thermal_safety_bundle(raw, now_epoch_s=now_epoch_s).to_dict()
+    if kind == "bench-byte-iso":
+        return adapt_bench_byte_iso_gate(raw).to_dict()
     if kind == "bd":
         return adapt_bd_workload_receipt(raw).to_dict()
     if kind == "observatory":
         return adapt_observatory_snapshot(raw).to_dict()
     raise ContractValidationError(f"unsupported validation kind: {kind!r}")
+
+
+def _v26_compose(args: argparse.Namespace) -> int:
+    """Run the v2.6 multi-adapter composition pipeline (standalone or integrated)."""
+    payload_kwargs: dict[str, Any] = {}
+    if args.payload_dir is not None:
+        root = Path(args.payload_dir)
+        if not root.exists() or not root.is_dir():
+            raise ContractValidationError("--payload-dir does not exist or is not a directory")
+        for key in (
+            "turing_kv",
+            "fabric_magkv",
+            "bench_byte_iso",
+            "flight_recorder_evidence",
+            "grid_rebalance_plan",
+            "thermal_admission_plan",
+        ):
+            candidate = root / f"{key}.json"
+            if candidate.exists() or candidate.is_symlink():
+                if not candidate.is_file():
+                    raise ContractValidationError(f"{candidate.name} is not a regular file")
+                if candidate.stat().st_size > MAX_JSON_BYTES:
+                    raise ContractValidationError(f"{candidate.name} exceeds max JSON size")
+                payload_kwargs[key] = candidate.read_bytes()
+        if args.mode == "auto" and not payload_kwargs:
+            raise ContractValidationError("--payload-dir contains no v2.6 peer payloads")
+
+    output = run_v26_composition_pipeline(
+        mode=args.mode,
+        seed=args.seed,
+        now_epoch_s=args.now_epoch_s,
+        **payload_kwargs,
+    )
+    if args.json:
+        sys.stdout.write(strict_dumps(output, indent=2) + "\n")
+    else:
+        sys.stdout.write(
+            f"pipeline_status={output['pipeline_status']} mode={output['mode']} "
+            f"requested={output['requested_mode']} seed={output['seed']} "
+            f"simulation_only={str(output['safety']['simulation_only']).lower()} "
+            f"live_actuator_writes={output['safety']['live_actuator_writes']} "
+            f"live_clearance_granted={str(output['safety']['live_clearance_granted']).lower()} "
+            f"composition_sha256={output['composition_sha256']}\n"
+        )
+        for link in output["stage_chain"]:
+            sys.stdout.write(
+                f"  {link['stage']}: {link['status']} peer={link['peer_status']} "
+                f"source={link['source']} - {link['reason']}\n"
+            )
+    return 0 if output["pipeline_status"] == "PASS" else 1
 
 
 def _integration_bench(args: argparse.Namespace) -> int:
@@ -185,10 +257,23 @@ def build_parser() -> argparse.ArgumentParser:
             "triad",
             "multipath",
             "turing",
+            "turing-kv",
+            "fabric-magkv02",
+            "ups-thermal-safety",
+            "bench-byte-iso",
             "bd",
             "observatory",
         ),
         help="Payload contract kind.",
+    )
+    p_val.add_argument(
+        "--now-epoch-s",
+        type=float,
+        default=None,
+        help=(
+            "Optional reference UTC epoch in seconds; when provided with "
+            "--kind ups-thermal-safety, overrides the bundle's now_epoch_s."
+        ),
     )
 
     p_demo = sub.add_parser("demo-pipeline", help="Run the full standalone demo pipeline.")
@@ -257,6 +342,28 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-reproduce", action="store_true", help="Check integrity only; do not re-run."
     )
     p_ver.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_v26 = sub.add_parser(
+        "v26-compose",
+        help="Run the v2.6 multi-adapter composition pipeline (standalone or integrated).",
+    )
+    p_v26.add_argument("--mode", default="auto", choices=V26_MODES, help="Execution mode.")
+    p_v26.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Deterministic seed.")
+    p_v26.add_argument(
+        "--now-epoch-s",
+        type=float,
+        default=None,
+        help=(
+            "Reference UTC epoch in seconds for freshness checks (defaults to deterministic "
+            "synthetic epoch in standalone mode, or live UTC time in integrated/peer mode)."
+        ),
+    )
+    p_v26.add_argument(
+        "--payload-dir",
+        default=None,
+        help="Optional directory of v2.6 peer JSON payloads.",
+    )
+    p_v26.add_argument("--json", action="store_true", help="Emit JSON output.")
     return parser
 
 
@@ -278,7 +385,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "validate":
-            normalized = _validate_file(Path(args.file), args.kind)
+            normalized = _validate_file(Path(args.file), args.kind, now_epoch_s=args.now_epoch_s)
             sys.stdout.write(strict_dumps(normalized, indent=2) + "\n")
             return 0
 
@@ -301,6 +408,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _integration_fixtures(args)
         if args.command == "integration-verify":
             return _integration_verify(args)
+        if args.command == "v26-compose":
+            return _v26_compose(args)
 
     except (
         OSError,

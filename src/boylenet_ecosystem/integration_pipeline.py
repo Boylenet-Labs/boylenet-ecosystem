@@ -64,6 +64,12 @@ from boylenet_ecosystem.strict_json import (
     is_finite_number,
     strict_loads,
 )
+from boylenet_ecosystem.v26_pipeline import (
+    V26_CAPABILITY_IDS,
+    V26_COMPOSITION_SCHEMA_VERSION,
+    build_v26_reference_bundle,
+    run_v26_composition_pipeline,
+)
 
 BENCH_MANIFEST_SCHEMA_VERSION: Final[str] = "boylenet.integration.bench_manifest.v1"
 INTEGRATION_ENTRY_POINT_GROUP: Final[str] = "boylenet.ecosystem.integration.v1"
@@ -1529,7 +1535,10 @@ __all__ = [
     "PIPELINE_REVISION",
     "STAGE_FAMILY",
     "STAGE_ORDER",
+    "V26_CAPABILITY_IDS",
+    "V26_COMPOSITION_SCHEMA_VERSION",
     "ManifestVerification",
+    "build_v26_reference_bundle",
     "evaluate_atlas",
     "evaluate_bench",
     "evaluate_grid",
@@ -1537,5 +1546,6 @@ __all__ = [
     "evaluate_turing",
     "result_digest",
     "run_integration_pipeline",
+    "run_v26_composition_pipeline",
     "verify_bench_manifest",
 ]

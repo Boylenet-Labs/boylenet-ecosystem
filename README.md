@@ -16,16 +16,18 @@ Pure-stdlib, zero-circular-dependency contract package proving the **One Ecosyst
 - **Optional discovery**: Uses `importlib.metadata.entry_points(group="boylenet.ecosystem.v1")` and optional JSON manifest directories. Missing peers resolve cleanly to `COULD_NOT_LOOK` without crashing or fabricating data.
 - **OPSEC hygiene**: Zero hardcoded user paths or RFC 1918 host defaults; fail-closed OPSEC scanning across inputs and emitted outputs.
 - **Cross-repo integration benchmark**: a seed-deterministic five-stage pipeline (Atlas capability, Grid simulation-only envelope, Turing SM75 roofline and kernel regime, Triad/Fabric placement and multipath transport, Bench manifest) over versioned `v1`/`v2` contracts. It runs standalone on a built-in synthetic reference and on peer documents when siblings supply them. See [docs/INTEGRATION_BENCH.md](docs/INTEGRATION_BENCH.md).
+- **Optional v2.6 capability adapters**: pure-stdlib, zero-sibling-import adapters for `boylenet.turing.kv_codec.v1` (SM75 sub-3-bit `k3v2`/`k2v3`/`k2v2`, `15,095.1 MiB` usable vs `15,360.0 MiB` NVML total VRAM & `2,004.0 MiB` untied FP16 embeddings, bounded 1-bit `uip_eb50`/`uip_cn` scales), `boylenet.fabric.magkv02.v1` (`MAGKV02\0` encodings `4/5/6`, wire FP16 `mu_k` mean-centering, Castagnoli CRC32C receipts), and `boylenet.safety.ups_thermal.v1` (fail-closed read-only safety envelope joining multi-UPS evidence, Grid simulation-only Peukert rebalance plans, and predictive thermal admission with `simulation_only=True`, `live_actuator_writes=0`, `live_clearance_granted=False`), plus the additive `v26-compose` pipeline.
 
 ## CLI
 
 ```bash
 boylenet-ecosystem discover [--manifest-dir DIR] [--peer ID ...] [--json]
-boylenet-ecosystem validate <file> [--kind capability|receipt|atlas|grid-policy|bench|fabric|triad|multipath|turing|bd|observatory]
+boylenet-ecosystem validate <file> [--kind capability|receipt|atlas|grid-policy|bench|fabric|triad|multipath|turing|turing-kv|fabric-magkv02|ups-thermal-safety|bench-byte-iso|bd|observatory]
 boylenet-ecosystem demo-pipeline [--manifest-dir DIR] [--json]
 boylenet-ecosystem integration-bench [--seed N] [--mode auto|standalone|integrated] [--payload-dir DIR] [--manifest-dir DIR] [--reader-version 1|2] [--repeat N] [--out FILE] [--json] [--full]
 boylenet-ecosystem integration-fixtures --out-dir DIR [--seed N] [--contract-version 1|2]
 boylenet-ecosystem integration-verify MANIFEST [--payload-dir DIR] [--no-reproduce] [--json]
+boylenet-ecosystem v26-compose [--mode auto|standalone|integrated] [--seed N] [--now-epoch-s EPOCH] [--payload-dir DIR] [--json]
 ```
 
 ## Testing
