@@ -25,7 +25,18 @@ boylenet-ecosystem demo-pipeline [--manifest-dir DIR] [--json]
 
 ## Testing
 
+Run from a fresh checkout; `pytest` imports the package from `src/`, so no install step is
+needed once the dev tools (`pytest`, `ruff`, `jsonschema`) are available.
+
 ```bash
 pytest -q
 ruff check .
 ```
+
+To install the dev tools and the `boylenet-ecosystem` command into a virtual environment:
+
+```bash
+pip install -e ".[dev]"
+```
+
+See [docs/STANDALONE_AUDIT.md](docs/STANDALONE_AUDIT.md) for what the suite does and does not prove.

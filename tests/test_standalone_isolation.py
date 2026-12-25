@@ -1,4 +1,4 @@
-"""Hermetic tests proving standalone isolation with sibling repos and Hub absent."""
+"""Hermetic tests proving standalone isolation with sibling repos absent."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def _purge_boylenet_ecosystem() -> None:
             del sys.modules[mod_name]
 
 
-def test_full_import_and_cli_with_siblings_and_hub_blocked(
+def test_full_import_and_cli_with_siblings_blocked(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -59,7 +59,6 @@ def test_full_import_and_cli_with_siblings_and_hub_blocked(
     empty_home = tmp_path / "empty_home"
     empty_home.mkdir()
     monkeypatch.setenv("HOME", str(empty_home))
-    monkeypatch.setenv("BD_PERSIST", str(tmp_path / "nonexistent_hub"))
 
     blocker = _SiblingImportBlocker()
     sys.meta_path.insert(0, blocker)
@@ -233,11 +232,11 @@ def test_strict_json_rejects_duplicate_keys_and_non_finite() -> None:
     assert canonical_sha256({"b": 1.0, "a": 0}) == canonical_sha256({"a": 0.0, "b": 1})
 
 
-def test_r3_strict_json_overflow_surrogates_and_cli_exit_2(
+def test_strict_json_overflow_surrogates_and_cli_exit_2(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Opus B2 + Neon B1/B2: reject overflowing ints, surrogates, >4300-digit ints; CLI exit 2."""
+    """Reject overflowing ints, surrogates and >4300-digit ints; CLI exits 2."""
     from boylenet_ecosystem.cli import main as cli_main
     from boylenet_ecosystem.strict_json import StrictJSONError, is_finite_number, strict_loads
 
@@ -268,8 +267,8 @@ def test_r3_strict_json_overflow_surrogates_and_cli_exit_2(
         assert err_out.startswith("error:")
 
 
-def test_r4_canonical_dumps_and_receipts_reject_lone_surrogates() -> None:
-    """Codex R3 Finding 3: jcs_normalize/canonical_dumps/canonical_sha256 reject surrogates."""
+def test_canonical_dumps_and_receipts_reject_lone_surrogates() -> None:
+    """jcs_normalize, canonical_dumps and canonical_sha256 reject lone surrogates."""
     from boylenet_ecosystem.contracts import make_receipt
     from boylenet_ecosystem.strict_json import (
         StrictJSONError,
@@ -298,7 +297,7 @@ def test_r4_canonical_dumps_and_receipts_reject_lone_surrogates() -> None:
 
     with pytest.raises(StrictJSONError, match="surrogate"):
         make_receipt(
-            receipt_id="r4-surrogate",
+            receipt_id="surrogate-notes",
             producer="boylenet-grid",
             workload_id="wl-1",
             source_schema="grid.policy.1.0.0",
@@ -374,7 +373,8 @@ def test_package_has_no_circular_deps_or_hardcoded_host_defaults() -> None:
 
 def test_bundled_schemas_validate_draft_2020_12() -> None:
     """Bundled schemas are valid Draft 2020-12 and accept canonical dataclass payloads."""
-    jsonschema = pytest.importorskip("jsonschema")
+    import jsonschema
+
     from boylenet_ecosystem.adapters import (
         GRID_CAPABILITY,
         adapt_bench_receipt,

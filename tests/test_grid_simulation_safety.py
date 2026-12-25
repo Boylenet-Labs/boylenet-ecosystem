@@ -1,10 +1,9 @@
-"""AST safety audit of real boylenet-grid + simulation_only policy enforcement tests."""
+"""AST import audit of this package + simulation_only policy enforcement tests."""
 
 from __future__ import annotations
 
 import ast
 import copy
-import os
 from pathlib import Path
 from typing import Any
 
@@ -24,8 +23,7 @@ from boylenet_ecosystem.contracts import (
     validate_capability,
 )
 
-_STAGING_ENV = os.environ.get("BOYLENET_STAGING_DIR")
-GRID_SRC_DIR = Path(_STAGING_ENV) / "boylenet-grid" / "grid" if _STAGING_ENV else None
+PACKAGE_SRC_DIR = Path(__file__).resolve().parents[1] / "src" / "boylenet_ecosystem"
 FORBIDDEN_IMPORTS = frozenset(
     {
         "subprocess",
@@ -42,16 +40,8 @@ FORBIDDEN_IMPORTS = frozenset(
 )
 
 
-@pytest.mark.skipif(
-    GRID_SRC_DIR is None or not GRID_SRC_DIR.is_dir(),
-    reason="staging boylenet-grid absent (set BOYLENET_STAGING_DIR)",
-)
-def test_real_boylenet_grid_ast_zero_forbidden_imports() -> None:
-    """Read-only AST audit directly against staging boylenet-grid/grid/*.py."""
-    assert GRID_SRC_DIR is not None and GRID_SRC_DIR.is_dir()
-    py_files = sorted(GRID_SRC_DIR.glob("*.py"))
-    assert py_files, "expected Python files in boylenet-grid/grid"
-
+def _forbidden_import_violations(py_files: list[Path]) -> list[str]:
+    """Return every forbidden static import or dynamic import call found in ``py_files``."""
     violations: list[str] = []
     for py_file in py_files:
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
@@ -67,12 +57,60 @@ def test_real_boylenet_grid_ast_zero_forbidden_imports() -> None:
                     violations.append(f"{py_file.name}: from {node.module} import ...")
             elif isinstance(node, ast.Call):
                 fn = node.func
-                if isinstance(fn, ast.Name) and fn.id == "__import__":
-                    violations.append(f"{py_file.name}: dynamic __import__()")
+                if isinstance(fn, ast.Name) and fn.id in ("__import__", "import_module"):
+                    violations.append(f"{py_file.name}: dynamic {fn.id}()")
                 elif isinstance(fn, ast.Attribute) and fn.attr == "import_module":
                     violations.append(f"{py_file.name}: dynamic import_module()")
+    return violations
 
-    assert violations == [], f"forbidden imports detected in boylenet-grid: {violations}"
+
+def test_shipped_package_ast_zero_forbidden_imports() -> None:
+    """AST audit of every module shipped in this package, including the Grid adapter.
+
+    Covers ``src/boylenet_ecosystem`` only; it makes no claim about any other repository.
+    """
+    py_files = sorted(PACKAGE_SRC_DIR.rglob("*.py"))
+    assert PACKAGE_SRC_DIR / "adapters" / "grid_adapter.py" in py_files
+
+    violations = _forbidden_import_violations(py_files)
+    assert violations == [], f"forbidden imports detected in shipped package: {violations}"
+
+
+@pytest.mark.parametrize(
+    ("source", "finding"),
+    [
+        ("import subprocess", "import subprocess"),
+        ("import socket", "import socket"),
+        ("import http", "import http"),
+        ("import urllib", "import urllib"),
+        ("import requests", "import requests"),
+        ("import os", "import os"),
+        ("import ctypes", "import ctypes"),
+        ("import signal", "import signal"),
+        ("import shutil", "import shutil"),
+        ("import paramiko", "import paramiko"),
+        ("import os.path", "import os.path"),
+        ("from urllib.request import urlopen", "from urllib.request import ..."),
+        ("def late():\n    import socket", "import socket"),
+        ("__import__('math')", "dynamic __import__()"),
+        ("import importlib\nimportlib.import_module('math')", "dynamic import_module()"),
+        ("from importlib import import_module\nimport_module('math')", "dynamic import_module()"),
+    ],
+)
+def test_ast_audit_flags_planted_import_in_synthetic_grid_package(
+    tmp_path: Path, source: str, finding: str
+) -> None:
+    """Positive control: the audit passes a clean synthetic package and flags a planted import."""
+    package = tmp_path / "grid"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "admission.py").write_text(
+        "import math\nfrom fractions import Fraction\n", encoding="utf-8"
+    )
+    assert _forbidden_import_violations(sorted(package.glob("*.py"))) == []
+
+    (package / "planted.py").write_text(source + "\n", encoding="utf-8")
+    assert _forbidden_import_violations(sorted(package.glob("*.py"))) == [f"planted.py: {finding}"]
 
 
 @pytest.mark.parametrize(
@@ -198,7 +236,7 @@ def test_grid_dry_run_admission_decisions() -> None:
     "shadow_val",
     ["__OMIT__", None, False, 0, "false", 1, "true"],
 )
-def test_b1_defaults_shadow_mode_strict_true_required(version: str, shadow_val: Any) -> None:
+def test_defaults_shadow_mode_strict_true_required(version: str, shadow_val: Any) -> None:
     policy, job, telem = grid_synthetic_fixtures()
     policy["schema_version"] = version
     if shadow_val == "__OMIT__":
@@ -212,7 +250,7 @@ def test_b1_defaults_shadow_mode_strict_true_required(version: str, shadow_val: 
 
 
 @pytest.mark.parametrize("version", ["1.0.0", "0.9.0"])
-def test_b1_non_mapping_defaults_and_derived_shadow_metric(version: str) -> None:
+def test_non_mapping_defaults_and_derived_shadow_metric(version: str) -> None:
     policy, _, _ = grid_synthetic_fixtures()
     policy["schema_version"] = version
     ok = adapt_grid_policy(policy)
@@ -226,7 +264,7 @@ def test_b1_non_mapping_defaults_and_derived_shadow_metric(version: str) -> None
             adapt_grid_policy(bad)
 
 
-def test_b1_grid_adapter_does_not_hardcode_shadow_mode_metric() -> None:
+def test_grid_adapter_does_not_hardcode_shadow_mode_metric() -> None:
     adapter_path = (
         Path(__file__).resolve().parents[1]
         / "src"
@@ -253,7 +291,7 @@ def test_b1_grid_adapter_does_not_hardcode_shadow_mode_metric() -> None:
 
 
 @pytest.mark.parametrize("version", ["1.0.0", "0.9.0"])
-def test_b2_integrations_allowlist_strict_false_and_mode_guards(version: str) -> None:
+def test_integrations_allowlist_strict_false_and_mode_guards(version: str) -> None:
     policy, job, telem = grid_synthetic_fixtures()
     policy["schema_version"] = version
 
@@ -340,7 +378,7 @@ def test_b2_integrations_allowlist_strict_false_and_mode_guards(version: str) ->
         {"ups": {"ups_secondary_1500va": {"realpower_w": float("inf")}}},  # non-finite
     ],
 )
-def test_b3_missing_or_invalid_target_ups_defers_fail_closed(
+def test_missing_or_invalid_target_ups_defers_fail_closed(
     version: str, bad_telem: dict[str, Any]
 ) -> None:
     policy, job, _ = grid_synthetic_fixtures()
@@ -350,7 +388,7 @@ def test_b3_missing_or_invalid_target_ups_defers_fail_closed(
     assert res.receipt.power_provenance == ()
 
 
-def test_b3_negative_realpower_and_null_node_ups_id() -> None:
+def test_negative_realpower_and_null_node_ups_id() -> None:
     policy, job, telem = grid_synthetic_fixtures()
     with pytest.raises(ContractValidationError):
         simulate_dry_run_admission(
@@ -366,7 +404,7 @@ def test_b3_negative_realpower_and_null_node_ups_id() -> None:
     assert res.receipt.power_provenance == ()
 
 
-def test_b3_circuit_feeds_format_supported_and_fail_closed() -> None:
+def test_circuit_feeds_format_supported_and_fail_closed() -> None:
     policy, job, telem = grid_synthetic_fixtures()
     cf_policy = copy.deepcopy(policy)
     cf_policy["nodes"] = [
@@ -412,7 +450,7 @@ def test_b3_circuit_feeds_format_supported_and_fail_closed() -> None:
     )
 
 
-def test_p1_simulate_dry_run_reuses_strict_circuit_validation_no_keyerror() -> None:
+def test_simulate_dry_run_reuses_strict_circuit_validation_no_keyerror() -> None:
     """Missing/invalid circuit fields raise ContractValidationError (never uncaught KeyError)."""
     policy, job, telem = grid_synthetic_fixtures()
 
@@ -442,7 +480,7 @@ def test_p1_simulate_dry_run_reuses_strict_circuit_validation_no_keyerror() -> N
 @pytest.mark.parametrize(
     "bad_val", [-1.0, float("nan"), float("inf"), float("-inf"), True, "40", None]
 )
-def test_p1_unmeasured_allowance_and_estimated_delta_require_non_neg_finite(bad_val: Any) -> None:
+def test_unmeasured_allowance_and_estimated_delta_require_non_neg_finite(bad_val: Any) -> None:
     policy, job, telem = grid_synthetic_fixtures()
 
     bad_unmeasured = copy.deepcopy(policy)
@@ -458,7 +496,7 @@ def test_p1_unmeasured_allowance_and_estimated_delta_require_non_neg_finite(bad_
         simulate_dry_run_admission(bad_delta, job, telem)
 
 
-def test_p1_zero_unmeasured_and_zero_delta_allowed() -> None:
+def test_zero_unmeasured_and_zero_delta_allowed() -> None:
     policy, job, telem = grid_synthetic_fixtures()
     policy["circuits"][1]["unmeasured_allowance_w"] = 0.0
     policy["workload_classes"]["rust_compile_heavy"]["estimated_delta_w"] = 0.0
@@ -467,7 +505,7 @@ def test_p1_zero_unmeasured_and_zero_delta_allowed() -> None:
     assert res.projected_w == 230.0
 
 
-def test_p1_unknown_workload_class_rejected_fail_closed_no_default_150w() -> None:
+def test_unknown_workload_class_rejected_fail_closed_no_default_150w() -> None:
     """Unknown workload_class never silently defaults to 150.0 W ADMIT_SIMULATED."""
     policy, job, telem = grid_synthetic_fixtures()
 
@@ -496,7 +534,7 @@ def test_p1_unknown_workload_class_rejected_fail_closed_no_default_150w() -> Non
         simulate_dry_run_admission(missing_delta, job, telem)
 
 
-def test_p1_duplicate_circuit_and_node_ids_rejected() -> None:
+def test_duplicate_circuit_and_node_ids_rejected() -> None:
     policy, job, telem = grid_synthetic_fixtures()
 
     dup_circuits = copy.deepcopy(policy)
@@ -533,8 +571,8 @@ def test_p1_duplicate_circuit_and_node_ids_rejected() -> None:
         simulate_dry_run_admission(dup_feeds, job, telem)
 
 
-def test_a1_multi_circuit_evaluates_each_feed_cap_with_feed_share() -> None:
-    """Opus A1: evaluate every feed against its own circuit cap using feed_share."""
+def test_multi_circuit_evaluates_each_feed_cap_with_feed_share() -> None:
+    """Evaluate every feed against its own circuit cap using feed_share."""
     policy, job, _ = grid_synthetic_fixtures()
     dual_policy = copy.deepcopy(policy)
     dual_policy["nodes"] = [
@@ -604,8 +642,8 @@ def test_a1_multi_circuit_evaluates_each_feed_cap_with_feed_share() -> None:
         simulate_dry_run_admission(undercounted, job, telem_both_ok)
 
 
-def test_r3_b1_shared_circuit_third_ups_and_root_dedup() -> None:
-    """Opus B1: include all root UPSes on touched circuits from ups_units and peer nodes."""
+def test_shared_circuit_third_ups_and_root_dedup() -> None:
+    """Include all root UPSes on touched circuits from ups_units and peer nodes."""
     from boylenet_ecosystem.opsec import OpsecViolationError
 
     policy, job, telem = grid_synthetic_fixtures()
@@ -707,8 +745,8 @@ def test_r3_b1_shared_circuit_third_ups_and_root_dedup() -> None:
         simulate_dry_run_admission(no_ups_pol, job, {"note": leaked_ip})
 
 
-def test_r3_feed_permutation_invariance_and_tie_breaking() -> None:
-    """Neon B3 / Helium B1: results and payload_sha256 invariant under feed permutations."""
+def test_feed_permutation_invariance_and_tie_breaking() -> None:
+    """Results and payload_sha256 are invariant under feed permutations."""
     import itertools
 
     policy, job, _ = grid_synthetic_fixtures()
@@ -796,8 +834,8 @@ def test_r3_feed_permutation_invariance_and_tie_breaking() -> None:
     assert len(sigs) == 1
 
 
-def test_r3_upstream_list_workload_classes_timestamp_and_overflow_guards() -> None:
-    """Opus A1/A2/A3 & B2: list workload_classes, caller/None timestamp, overflow rejection."""
+def test_upstream_list_workload_classes_timestamp_and_overflow_guards() -> None:
+    """List-form workload_classes, caller/None timestamp, overflow rejection."""
     policy, job, telem = grid_synthetic_fixtures()
     list_pol = copy.deepcopy(policy)
     list_pol["workload_classes"] = [
@@ -827,7 +865,7 @@ def test_r3_upstream_list_workload_classes_timestamp_and_overflow_guards() -> No
     with pytest.raises(ContractValidationError, match="conflicting"):
         simulate_dry_run_admission(conflict_wc, job, telem)
 
-    # Opus A3: adapt_grid_policy validates nodes & workload_classes.
+    # adapt_grid_policy validates nodes & workload_classes.
     bad_nodes = copy.deepcopy(policy)
     bad_nodes["nodes"] = "x"
     with pytest.raises(ContractValidationError):
@@ -838,7 +876,7 @@ def test_r3_upstream_list_workload_classes_timestamp_and_overflow_guards() -> No
     with pytest.raises(ContractValidationError):
         adapt_grid_policy(neg_delta)
 
-    # Opus B2: huge integer rated_amps or count raises ContractValidationError (not OverflowError).
+    # Huge integer rated_amps or count raises ContractValidationError (not OverflowError).
     huge_amps = copy.deepcopy(policy)
     huge_amps["circuits"][0]["rated_amps"] = 10**400
     with pytest.raises(ContractValidationError):
@@ -851,8 +889,8 @@ def test_r3_upstream_list_workload_classes_timestamp_and_overflow_guards() -> No
         simulate_dry_run_admission(policy, huge_count, telem)
 
 
-def test_r4_peer_malformed_feed_fails_closed_never_drops_reading() -> None:
-    """Codex R3 Finding 1: malformed peer node feeds must never silently drop a valid 1700W UPS."""
+def test_peer_malformed_feed_fails_closed_never_drops_reading() -> None:
+    """Malformed peer node feeds must never silently drop a valid 1700W UPS."""
     policy, job, telem = grid_synthetic_fixtures()
     telem_high = copy.deepcopy(telem)
     telem_high["ups"]["ups_peer_b"] = {"realpower_w": 1700.0}
@@ -912,8 +950,8 @@ def test_r4_peer_malformed_feed_fails_closed_never_drops_reading() -> None:
     assert res_cap.projected_w == 2150.0
 
 
-def test_r4_feed_share_exact_rational_sum_all_permutations() -> None:
-    """Codex R3 Finding 2: all 6 permutations of [0.1, 0.2, 0.699999999] agree identically."""
+def test_feed_share_exact_rational_sum_all_permutations() -> None:
+    """All 6 permutations of [0.1, 0.2, 0.699999999] agree identically."""
     import itertools
 
     policy, job, _ = grid_synthetic_fixtures()
