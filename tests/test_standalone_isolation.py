@@ -78,6 +78,10 @@ def test_full_import_and_cli_with_siblings_blocked(
             "boylenet_ecosystem.adapters.observatory_adapter",
             "boylenet_ecosystem.adapters.bd_workload_adapter",
             "boylenet_ecosystem.pipeline",
+            "boylenet_ecosystem.schema_subset",
+            "boylenet_ecosystem.integration_contracts",
+            "boylenet_ecosystem.integration_fixtures",
+            "boylenet_ecosystem.integration_pipeline",
             "boylenet_ecosystem.cli",
         )
         for name in modules:
@@ -156,6 +160,17 @@ def test_full_import_and_cli_with_siblings_blocked(
         pipe_out = strict_loads(capsys.readouterr().out)
         assert pipe_out["pipeline_status"] == "PASS"
         assert pipe_out["client_verification"]["state"] == "ACTIVE"
+
+        # CLI integration-bench --json (no sibling installed -> built-in synthetic reference)
+        assert cli_main(["integration-bench", "--json"]) == 0
+        bench_out = strict_loads(capsys.readouterr().out)
+        assert bench_out["pipeline_status"] == "PASS"
+        assert bench_out["mode"] == "standalone"
+        assert bench_out["safety"] == {
+            "simulation_only": True,
+            "speculative_credit_w": 0.0,
+            "live_side_effects": False,
+        }
 
         assert blocker.blocked_attempts == []
     finally:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,17 @@ from boylenet_ecosystem.contracts import (
     validate_receipt,
 )
 from boylenet_ecosystem.discovery import DEFAULT_EXPECTED_PEERS, discover_capabilities
+from boylenet_ecosystem.integration_contracts import (
+    INTEGRATION_FAMILIES,
+    LATEST_CONTRACT_VERSION,
+    SUPPORTED_READER_VERSIONS,
+)
+from boylenet_ecosystem.integration_fixtures import DEFAULT_SEED, build_reference_documents
+from boylenet_ecosystem.integration_pipeline import (
+    PIPELINE_MODES,
+    run_integration_pipeline,
+    verify_bench_manifest,
+)
 from boylenet_ecosystem.opsec import OpsecViolationError
 from boylenet_ecosystem.pipeline import run_demo_pipeline
 from boylenet_ecosystem.strict_json import StrictJSONError, strict_dumps
@@ -55,6 +67,91 @@ def _validate_file(path: Path, kind: str) -> dict[str, Any]:
     if kind == "observatory":
         return adapt_observatory_snapshot(raw).to_dict()
     raise ContractValidationError(f"unsupported validation kind: {kind!r}")
+
+
+def _integration_bench(args: argparse.Namespace) -> int:
+    """Run the integration benchmark ``--repeat`` times and require identical manifests."""
+    if args.repeat < 1:
+        raise ContractValidationError("--repeat must be >= 1")
+    started = time.perf_counter()
+    output: dict[str, Any] = {}
+    digests: set[str] = set()
+    for _ in range(args.repeat):
+        output = run_integration_pipeline(
+            seed=args.seed,
+            mode=args.mode,
+            reader_version=args.reader_version,
+            payload_dir=args.payload_dir,
+            manifest_dir=args.manifest_dir,
+        )
+        digests.add(output["manifest"]["manifest_sha256"])
+    elapsed_ms = (time.perf_counter() - started) * 1000.0 / args.repeat
+    manifest = output["manifest"]
+    deterministic = len(digests) == 1
+
+    if args.out is not None:
+        Path(args.out).write_text(strict_dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    if args.json:
+        payload = output if args.full else manifest
+        sys.stdout.write(strict_dumps(payload, indent=2) + "\n")
+    else:
+        result = manifest["result"]
+        placed = f"{result['placed_count']}/{result['workload_count']}" if result else "n/a"
+        regimes = (
+            ",".join(f"{name}:{count}" for name, count in result["sm75_regime_counts"].items())
+            if result
+            else "n/a"
+        )
+        sys.stdout.write(
+            f"pipeline_status={manifest['pipeline_status']} mode={manifest['mode']} "
+            f"requested={manifest['requested_mode']} "
+            f"seed={manifest['seed']} reader=v{manifest['reader_version']} placed={placed} "
+            f"sm75_regimes={regimes} pin={manifest['pin_status']} "
+            f"manifest_sha256={manifest['manifest_sha256']}\n"
+        )
+        for stage in output["capability_report"]["stages"]:
+            link = next(x for x in manifest["stage_chain"] if x["stage"] == stage["stage"])
+            sys.stdout.write(
+                f"  {stage['stage']}: {link['status']} peer={stage['peer_status']} "
+                f"source={stage['source']} compat={stage['compat']} - {link['reason']}\n"
+            )
+    sys.stderr.write(
+        f"runs={args.repeat} deterministic={str(deterministic).lower()} mean_ms={elapsed_ms:.1f}\n"
+    )
+    if not deterministic:
+        sys.stderr.write("error: repeated runs produced different manifests\n")
+        return 1
+    return 0 if manifest["pipeline_status"] == "PASS" else 1
+
+
+def _integration_fixtures(args: argparse.Namespace) -> int:
+    """Write the synthetic reference documents as example peer payload files."""
+    out_dir = Path(args.out_dir)
+    documents = build_reference_documents(args.seed, version=args.contract_version, as_peers=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for family in INTEGRATION_FAMILIES:
+        target = out_dir / f"{family}.json"
+        target.write_text(strict_dumps(documents[family], indent=2) + "\n", encoding="utf-8")
+        sys.stdout.write(f"wrote {target.name} ({documents[family]['schema_version']})\n")
+    return 0
+
+
+def _integration_verify(args: argparse.Namespace) -> int:
+    """Verify a bench manifest file and, unless disabled, reproduce it."""
+    verification = verify_bench_manifest(
+        Path(args.manifest).read_bytes(),
+        reproduce=not args.no_reproduce,
+        payload_dir=args.payload_dir,
+    )
+    if args.json:
+        sys.stdout.write(strict_dumps(verification.to_dict(), indent=2) + "\n")
+    else:
+        sys.stdout.write(
+            f"verification={'OK' if verification.ok else 'FAILED'} "
+            f"integrity={verification.integrity} reproduction={verification.reproduction} "
+            f"reason={verification.reason}\n"
+        )
+    return 0 if verification.ok else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -99,6 +196,67 @@ def build_parser() -> argparse.ArgumentParser:
         "--manifest-dir", default=None, help="Optional directory of capability JSON files."
     )
     p_demo.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_bench = sub.add_parser(
+        "integration-bench",
+        help="Run the five-project integration benchmark and emit a reproducibility manifest.",
+    )
+    p_bench.add_argument(
+        "--seed", type=int, default=None, help=f"Deterministic seed (default {DEFAULT_SEED})."
+    )
+    p_bench.add_argument(
+        "--mode",
+        default="auto",
+        choices=PIPELINE_MODES,
+        help="auto: use present peers; standalone: ignore peers; integrated: require all peers.",
+    )
+    p_bench.add_argument(
+        "--payload-dir", default=None, help="Directory of peer <family>.json contract documents."
+    )
+    p_bench.add_argument(
+        "--manifest-dir", default=None, help="Optional directory of capability JSON files."
+    )
+    p_bench.add_argument(
+        "--reader-version",
+        type=int,
+        default=LATEST_CONTRACT_VERSION,
+        choices=SUPPORTED_READER_VERSIONS,
+        help="Contract version the readers implement.",
+    )
+    p_bench.add_argument(
+        "--repeat", type=int, default=1, help="Run N times and require identical manifests."
+    )
+    p_bench.add_argument("--out", default=None, help="Write the manifest JSON to this file.")
+    p_bench.add_argument("--json", action="store_true", help="Emit the manifest as JSON.")
+    p_bench.add_argument(
+        "--full", action="store_true", help="With --json, emit stage reports and capabilities too."
+    )
+
+    p_fix = sub.add_parser(
+        "integration-fixtures",
+        help="Write synthetic example peer documents for the integration benchmark.",
+    )
+    p_fix.add_argument("--out-dir", required=True, help="Directory to write <family>.json into.")
+    p_fix.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Deterministic seed.")
+    p_fix.add_argument(
+        "--contract-version",
+        type=int,
+        default=LATEST_CONTRACT_VERSION,
+        choices=SUPPORTED_READER_VERSIONS,
+        help="Contract version to emit.",
+    )
+
+    p_ver = sub.add_parser(
+        "integration-verify", help="Verify a bench manifest and reproduce it from its seed."
+    )
+    p_ver.add_argument("manifest", help="Path to a bench manifest JSON file.")
+    p_ver.add_argument(
+        "--payload-dir", default=None, help="Peer documents the manifest was built from."
+    )
+    p_ver.add_argument(
+        "--no-reproduce", action="store_true", help="Check integrity only; do not re-run."
+    )
+    p_ver.add_argument("--json", action="store_true", help="Emit JSON output.")
     return parser
 
 
@@ -136,6 +294,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"client_state={output['client_verification']['state']}\n"
                 )
             return 0 if output["pipeline_status"] == "PASS" else 1
+
+        if args.command == "integration-bench":
+            return _integration_bench(args)
+        if args.command == "integration-fixtures":
+            return _integration_fixtures(args)
+        if args.command == "integration-verify":
+            return _integration_verify(args)
 
     except (
         OSError,
