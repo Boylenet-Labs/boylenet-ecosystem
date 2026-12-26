@@ -117,6 +117,10 @@ _CURRENT_SCHEMA_MAP: Final[dict[str, str]] = {
     "boylenet.bd.workload.v1": "boylenet.bd.workload.v1",
     "bd.workload.v1": "boylenet.bd.workload.v1",
     "boylenet.turing.v1": "boylenet.turing.v1",
+    "boylenet.turing.kv_codec.v1": "boylenet.turing.kv_codec.v1",
+    "boylenet.fabric.magkv02.v1": "boylenet.fabric.magkv02.v1",
+    "boylenet.safety.ups_thermal.v1": "boylenet.safety.ups_thermal.v1",
+    "boylenet.bench.byte_iso.v1": "boylenet.bench.byte_iso.v1",
     "triad.v1": "triad.v1",
 }
 
@@ -345,8 +349,12 @@ def _check_execution_mode_safety(
 ) -> None:
     if execution_mode not in ALLOWED_EXECUTION_MODES:
         raise ContractValidationError(f"unsupported execution_mode: {execution_mode!r}")
-    if project_id == "boylenet-grid" and execution_mode != "simulation_only":
-        raise SafetyViolationError("boylenet-grid must declare execution_mode == 'simulation_only'")
+    if project_id in {"boylenet-grid", "boylenet-ups-thermal-safety"} and (
+        execution_mode != "simulation_only"
+    ):
+        raise SafetyViolationError(
+            f"{project_id} must declare execution_mode == 'simulation_only'"
+        )
     if execution_mode == "simulation_only" and side_effects.any_enabled():
         raise SafetyViolationError(
             "simulation_only mode forbids network_egress, live_hardware_mutation, "
@@ -437,6 +445,26 @@ SCHEMA_FAMILY_RULES: Final[dict[str, SchemaFamilyRule]] = {
     "turing": SchemaFamilyRule(
         current=frozenset({"boylenet.turing.v1"}),
         previous=frozenset(),
+    ),
+    "turing.kv_codec": SchemaFamilyRule(
+        current=frozenset({"boylenet.turing.kv_codec.v1"}),
+        previous=frozenset(),
+        allow_unversioned=False,
+    ),
+    "fabric.magkv02": SchemaFamilyRule(
+        current=frozenset({"boylenet.fabric.magkv02.v1"}),
+        previous=frozenset(),
+        allow_unversioned=False,
+    ),
+    "safety.ups_thermal": SchemaFamilyRule(
+        current=frozenset({"boylenet.safety.ups_thermal.v1"}),
+        previous=frozenset(),
+        allow_unversioned=False,
+    ),
+    "bench.byte_iso": SchemaFamilyRule(
+        current=frozenset({"boylenet.bench.byte_iso.v1"}),
+        previous=frozenset(),
+        allow_unversioned=False,
     ),
     "boylenet.observatory.public_snapshot": SchemaFamilyRule(
         current=frozenset({"boylenet.observatory.public_snapshot.v1"}),
@@ -784,9 +812,11 @@ def validate_receipt(
     if not isinstance(execution_mode, str) or execution_mode not in ALLOWED_EXECUTION_MODES:
         raise ContractValidationError(f"invalid execution_mode: {execution_mode!r}")
 
-    if producer == "boylenet-grid" and execution_mode != "simulation_only":
+    if producer in {"boylenet-grid", "boylenet-ups-thermal-safety"} and (
+        execution_mode != "simulation_only"
+    ):
         raise SafetyViolationError(
-            "boylenet-grid receipts must have execution_mode='simulation_only'"
+            f"{producer} receipts must have execution_mode='simulation_only'"
         )
 
     timestamp_utc = data["timestamp_utc"]
